@@ -60,8 +60,8 @@ Upload → Parse & Detect → Review → Export
 - On valid file: triggers parsing pipeline
 
 ### Phase 2: Parse & Detect
-- **PDF path:** pdf.js extracts text content items with bounding boxes per page
-- **Word path:** mammoth.js converts .docx → HTML; text extracted from HTML with approximate positional context (paragraph index)
+- **PDF path:** pdf.js extracts text content items with bounding boxes per page (coordinates in PDF user space)
+- **Word path (v1 — text extraction only):** mammoth.js converts .docx → plain text. Detection runs on the text, but **bounding boxes are not available for Word documents**. Detected figures are listed in the side panel with page/paragraph estimates only. The annotation overlay and PDF export are **disabled for Word files in v1**; the user receives the side panel list and can use it as a reference for manual markup. This limitation is surfaced via an inline banner when a .docx is uploaded.
 - `DetectionEngine` runs regex patterns against extracted text → produces `DetectedFigure[]`
 - Detection is synchronous per page; large documents processed page-by-page to keep UI responsive
 
@@ -70,7 +70,7 @@ Upload → Parse & Detect → Review → Export
 - `DocumentViewer` renders PDF pages to canvas; `AnnotationLayer` overlays SVG rectangles for approved figures
 - `SidePanel` lists figures grouped by page; each entry has checkbox, value, context snippet, type badge
 - Edits (toggle checkbox, click annotation) produce new state snapshots pushed to undo stack
-- Auto-save: serialise state to `localStorage` on every change
+- Auto-save: serialise **figure state only** (not the `File` object, which is not JSON-serialisable) to `localStorage` under key `circle-ups-session`. On reload, if a saved session exists, the app shows a "Resume session" banner prompting the user to re-upload the same file — once the file is loaded, saved figure state (approved/deselected values) is restored. `File` bytes are never persisted.
 
 ### Phase 4: Export
 - `ExportEngine` loads original PDF bytes via pdf-lib
@@ -122,9 +122,9 @@ interface DetectedFigure {
   id: string;           // uuid
   page: number;         // 1-indexed
   value: string;        // raw matched string e.g. "₹1,234.56 million"
-  context: string;      // ~80 chars of surrounding text
-  bbox: BoundingBox;    // coordinates in PDF user space
-  type: 'currency' | 'percentage' | 'ratio';
+  context: string;      // 40 chars before + 40 chars after the match
+  bbox: BoundingBox;    // coordinates in PDF user space (bottom-left origin)
+  type: 'currency' | 'percentage' | 'ratio' | 'bare';
   approved: boolean;    // true = will be circled in export
 }
 
@@ -141,6 +141,26 @@ interface AppState {
   error: string | null;
 }
 ```
+
+---
+
+## Coordinate System
+
+pdf.js returns text items with bounding boxes in **PDF user space** (origin: bottom-left, y increases upward). The canvas renderer applies a transform matrix `[scale, 0, 0, -scale, offsetX, offsetY]` to flip the y-axis for screen rendering.
+
+To map PDF user-space coordinates to canvas CSS pixels:
+```
+canvasX = bbox.x * scale + offsetX
+canvasY = canvasHeight - (bbox.y + bbox.height) * scale  // y-flip
+```
+
+To stamp annotations via pdf-lib (also bottom-left origin, no flip needed):
+```
+pdfX = bbox.x
+pdfY = bbox.y   // pdf-lib matches pdf.js user space directly
+```
+
+**Page rotation handling:** pdf.js exposes `page.rotate` (0, 90, 180, 270). For rotated pages, the transform matrix must be composed with a rotation matrix before mapping. This is handled in `PdfParser.ts` via pdf.js's built-in `getViewport({ scale, rotation })` — passing `rotation: page.rotate` produces a correctly oriented viewport, so the above mapping remains valid regardless of page rotation.
 
 ---
 
@@ -174,11 +194,20 @@ Rs\.?\s*[\d,]+(?:\.\d+)?\s*(?:million|mn|crore|mn)?
 - 4-digit years: `(19|20)\d{2}` — skip if match is exactly this pattern
 - Numbers ≤ 3 digits with no currency prefix, percentage, or ratio suffix
 - Strings matching common date patterns (DD/MM/YYYY, Month YYYY)
-- "Exhibit", "Table", "Schedule", "Note", "Page" within 10 chars before the number
+- Keywords `Exhibit`, `Table`, `Schedule`, `Note`, `Page` (case-insensitive) appearing within 10 characters **before the start of the matched number** (measured in characters in the extracted text string)
 
 ### Sensitivity Modes
 - **Strict:** currency + explicit qualifier OR percentage OR ratio — no bare numbers
-- **Broad:** all of the above + comma-formatted bare numbers ≥ 1,000
+- **Broad:** all of the above + comma-formatted bare numbers ≥ 1,000 (type: `'bare'`)
+
+Switching modes **re-runs detection** on the already-parsed text (no re-upload needed). Re-running replaces the current `figures` array and pushes the previous state onto the undo stack, preserving the user's ability to revert. Previously approved figures whose IDs still exist in the new result retain their `approved: true` state.
+
+**Undo/redo semantics:** The undo stack stores snapshots of `DetectedFigure[]` (figures only — not `mode` or page position). To limit memory use, snapshots store only a diff: `{ id, prevApproved, nextApproved }[]` per action rather than the full array. Undoable actions:
+- Toggling a single figure's `approved` state (one diff entry)
+- Toggling multiple figures at once via "select all / deselect all" (batch diff)
+- Mode switch that re-runs detection (full array snapshot, since figures change)
+
+Uploading a new file clears both stacks.
 
 ---
 
@@ -212,7 +241,7 @@ Rs\.?\s*[\d,]+(?:\.\d+)?\s*(?:million|mn|crore|mn)?
 - For each approved figure: `page.drawRectangle({ borderColor: red, borderWidth: 2, ...bbox })`
 - Filter pages: only pages where `figures.some(f => f.page === p && f.approved)`
 - Output: browser download `[name]-circled.pdf`
-- Word documents: converted to PDF via pdf-lib blank page layout before export (v1 limitation: layout approximate)
+- Word documents: export is disabled in v1 (no bounding boxes available — see Phase 2 notes). Side panel list is available for reference only.
 
 ---
 
