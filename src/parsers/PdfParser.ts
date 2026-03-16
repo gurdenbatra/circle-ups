@@ -48,6 +48,6 @@ export async function renderPdfPage(
   canvas.height = scaledViewport.height
   const ctx = canvas.getContext('2d')!
   ctx.clearRect(0, 0, canvas.width, canvas.height)
-  await page.render({ canvasContext: ctx, viewport: scaledViewport }).promise
+  await page.render({ canvas, viewport: scaledViewport }).promise
   return { scale, pageWidth: scaledViewport.width, pageHeight: scaledViewport.height }
 }
