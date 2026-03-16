@@ -17,7 +17,7 @@ export async function exportAnnotatedPdf(originalFile: File, figures: DetectedFi
   const srcDoc = await PDFDocument.load(await originalFile.arrayBuffer())
   const outDoc = await PDFDocument.create()
   const pageIndices = Array.from(approvedPages).sort((a, b) => a - b).map(p => p - 1)
-  const copied = await outDoc.copyPagesFrom(srcDoc, pageIndices)
+  const copied = await outDoc.copyPages(srcDoc, pageIndices)
   const byPage = groupFiguresByPage(approved)
   for (let i = 0; i < pageIndices.length; i++) {
     const srcNum = pageIndices[i] + 1
