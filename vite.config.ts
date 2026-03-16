@@ -6,7 +6,6 @@ export default defineConfig({
   optimizeDeps: {
     exclude: ['pdfjs-dist'],
   },
-  assetsInclude: ['**/*.mjs'],
   test: {
     environment: 'jsdom',
     setupFiles: ['./src/test-setup.ts'],
